@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Hash Hedge Position Helper",
+  "version": "1.0.0",
+  "description": "Position calculator with margin, risk/reward, commission and auto-sync for Hash Hedge crypto prop trading",
+  "homepage_url": "https://github.com/adun01/hashhedge-position-helper",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://www.hashhedge.com/*", "https://hashhedge.com/*", "https://cb.hashhedge.com/*"],
+  "content_scripts": [
+    {
+      "matches": ["https://www.hashhedge.com/*", "https://hashhedge.com/*", "https://cb.hashhedge.com/*"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true,
+      "match_origin_as_fallback": true
+    }
+  ],
+  "icons": {
+    "16": "icon16.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  }
+}
