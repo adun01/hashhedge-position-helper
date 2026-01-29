@@ -558,8 +558,8 @@
     currentDialogType = detectDialogType();
     log('Detected dialog type:', currentDialogType);
     if (!currentDialogType) {
-      log('Could not detect dialog type (long/short), defaulting to long');
-      currentDialogType = 'long';
+      log('Not a Long/Short Position dialog, skipping widget injection');
+      return false;
     }
 
     // Create widget and add to body (not inside dialog)
