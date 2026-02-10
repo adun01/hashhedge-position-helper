@@ -5,12 +5,12 @@
   'use strict';
 
   const LOG_PREFIX = '[HH-Helper]';
-  
+
   // Logging helper
   function log(...args) {
     console.log(LOG_PREFIX, ...args);
   }
-  
+
   function logError(...args) {
     console.error(LOG_PREFIX, ...args);
   }
@@ -34,7 +34,7 @@
     if (!str) return 0;
     return parseFloat(str.toString().replace(/,/g, '')) || 0;
   }
-  
+
   // Get leverage from form
   function getLeverageFromForm() {
     const leverageEl = document.querySelector('.leverage-row .text');
@@ -47,7 +47,7 @@
     }
     return null;
   }
-  
+
   // Watch for leverage changes in form
   function watchLeverageChanges() {
     // Try to get leverage immediately
@@ -57,7 +57,7 @@
       log('Got leverage from form:', currentLeverage);
       broadcastLeverage();
     }
-    
+
     // Watch for changes with MutationObserver
     const observer = new MutationObserver(() => {
       const newLeverage = getLeverageFromForm();
@@ -67,13 +67,13 @@
         broadcastLeverage();
       }
     });
-    
+
     const leverageRow = document.querySelector('.leverage-row');
     if (leverageRow) {
       observer.observe(leverageRow, { childList: true, subtree: true, characterData: true });
       log('Watching leverage changes');
     }
-    
+
     // Also periodically check and broadcast
     setInterval(() => {
       const newLeverage = getLeverageFromForm();
@@ -86,7 +86,7 @@
       }
     }, 1000);
   }
-  
+
   // Broadcast leverage to other frames
   function broadcastLeverage() {
     const msg = { type: 'HH_LEVERAGE_UPDATE', leverage: currentLeverage };
@@ -107,7 +107,7 @@
       });
     } catch(e) {}
   }
-  
+
   // Update leverage display in widget
   function updateLeverageDisplay() {
     const leverageEl = document.querySelector('.hh-helper-leverage');
@@ -115,7 +115,7 @@
       leverageEl.textContent = `${currentLeverage}x`;
     }
   }
-  
+
   // Listen for leverage updates from other frames
   function listenForLeverageUpdates() {
     window.addEventListener('message', (event) => {
@@ -126,6 +126,21 @@
           log('Received leverage update:', currentLeverage);
           updateLeverageDisplay();
           updateCalculations();
+        }
+      }
+
+      // Receive available margin from order form frame
+      if (event.data?.type === 'HH_HELPER_AVAILABLE_RESPONSE') {
+        const newAvailable = event.data.available;
+        if (newAvailable > 0 && newAvailable !== availableMargin) {
+          availableMargin = newAvailable;
+          log('Available margin updated:', availableMargin);
+          const availableEl = document.getElementById('hh-available');
+          const availableValueEl = document.getElementById('hh-available-value');
+          if (availableEl && availableValueEl) {
+            availableEl.style.display = 'block';
+            availableValueEl.textContent = formatNumber(availableMargin, 2);
+          }
         }
       }
     });
@@ -239,6 +254,52 @@
     };
   }
 
+  let inputMode = localStorage.getItem('hh-helper-mode') || 'margin'; // 'margin' or 'risk'
+
+  // Get available margin from order form via postMessage
+  let availableMargin = 0;
+
+  function requestAvailableMargin() {
+    const msg = { type: 'HH_HELPER_GET_AVAILABLE' };
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(msg, '*');
+      }
+      if (window.top && window.top !== window) {
+        window.top.postMessage(msg, '*');
+      }
+    } catch(e) {}
+  }
+
+  // Calculate margin from risk amount (how much you're willing to lose at SL)
+  function calculateMarginFromRisk(riskAmount) {
+    const prefix = getPropertyPrefix();
+    const entryPrice = getDialogValue(`${prefix}EntryPrice`);
+    const stopPrice = getDialogValue(`${prefix}StopLevelPrice`);
+
+    if (!entryPrice || !stopPrice || !riskAmount) return null;
+
+    let slDistancePercent;
+    if (currentDialogType === 'long') {
+      if (stopPrice >= entryPrice) return null;
+      slDistancePercent = (entryPrice - stopPrice) / entryPrice;
+    } else {
+      if (stopPrice <= entryPrice) return null;
+      slDistancePercent = (stopPrice - entryPrice) / entryPrice;
+    }
+
+    // Risk = margin * leverage * slDistancePercent + commission
+    // Commission = margin * leverage * (COMMISSION_PERCENT_ENTRY + COMMISSION_PERCENT_EXIT) / 100
+    // Risk = margin * leverage * (slDistancePercent + totalCommissionRate)
+    // margin = Risk / (leverage * (slDistancePercent + totalCommissionRate))
+    const totalCommissionRate = (COMMISSION_PERCENT_ENTRY + COMMISSION_PERCENT_EXIT) / 100;
+    const denominator = currentLeverage * (slDistancePercent + totalCommissionRate);
+
+    if (denominator <= 0) return null;
+
+    return riskAmount / denominator;
+  }
+
   // Create the helper widget HTML
   function createWidget() {
     const widget = document.createElement('div');
@@ -251,12 +312,24 @@
         <span class="hh-helper-leverage">${currentLeverage}x</span>
       </div>
       
+      <div class="hh-helper-toggle-row">
+        <button class="hh-helper-toggle-btn active" id="hh-mode-margin">Margin</button>
+        <button class="hh-helper-toggle-btn" id="hh-mode-risk">Risk $</button>
+      </div>
+      
       <div class="hh-helper-row">
-        <span class="hh-helper-label">Margin (USDT)</span>
+        <span class="hh-helper-label" id="hh-input-label">Margin (USDT)</span>
         <input type="text" class="hh-helper-input" id="hh-margin-input" placeholder="Enter margin...">
+        <div class="hh-helper-available" id="hh-available" style="display:none">
+          Max: <span id="hh-available-value">—</span> USDT
+        </div>
       </div>
       
       <div class="hh-helper-results">
+        <div class="hh-helper-result-row" id="hh-margin-row" style="display:none">
+          <span class="hh-helper-result-label">Margin</span>
+          <span class="hh-helper-result-value neutral" id="hh-calc-margin">—</span>
+        </div>
         <div class="hh-helper-result-row">
           <span class="hh-helper-result-label">Position Size</span>
           <span class="hh-helper-result-value neutral" id="hh-position-size">—</span>
@@ -312,15 +385,15 @@
     const dialogRect = dialog.getBoundingClientRect();
     const widgetWidth = 280;
     const gap = 12;
-    
+
     // Position to the left of dialog
     let left = dialogRect.left - widgetWidth - gap;
-    
+
     // If not enough space on the left, position to the right
     if (left < 10) {
       left = dialogRect.right + gap;
     }
-    
+
     // If still not enough space, position below
     if (left + widgetWidth > window.innerWidth - 10) {
       left = dialogRect.left;
@@ -328,34 +401,34 @@
     } else {
       widget.style.top = dialogRect.top + 'px';
     }
-    
+
     widget.style.left = left + 'px';
   }
 
   // Update widget position when dialog moves
   function trackDialogPosition(widget, dialog) {
     let lastPos = { left: 0, top: 0 };
-    
+
     const checkPosition = () => {
       if (!document.body.contains(dialog) || !document.body.contains(widget)) {
         return; // Stop tracking if either is removed
       }
-      
+
       const style = dialog.style;
-      const currentPos = { 
-        left: style.left, 
+      const currentPos = {
+        left: style.left,
         top: style.top,
         transform: style.transform
       };
-      
+
       if (JSON.stringify(currentPos) !== JSON.stringify(lastPos)) {
         lastPos = currentPos;
         positionWidget(widget, dialog);
       }
-      
+
       requestAnimationFrame(checkPosition);
     };
-    
+
     checkPosition();
   }
 
@@ -364,8 +437,30 @@
     const marginInput = document.getElementById('hh-margin-input');
     if (!marginInput) return;
 
-    const margin = parseNumber(marginInput.value);
-    const metrics = calculateMetrics(margin);
+    const inputValue = parseNumber(marginInput.value);
+    let margin;
+
+    if (inputMode === 'risk') {
+      // Calculate margin from risk amount
+      margin = calculateMarginFromRisk(inputValue);
+      if (!margin && inputValue > 0) {
+        // Can't calculate without SL — show hint
+        const stopLossEl = document.getElementById('hh-stop-loss');
+        if (stopLossEl) stopLossEl.textContent = 'Set SL first';
+      }
+    } else {
+      margin = inputValue;
+    }
+
+    // Validate against available margin
+    if (margin && availableMargin > 0 && margin > availableMargin) {
+      margin = availableMargin;
+      if (inputMode === 'margin') {
+        marginInput.value = formatNumber(availableMargin, 2).replace(/,/g, '');
+      }
+    }
+
+    const metrics = margin ? calculateMetrics(margin) : null;
 
     const positionSizeEl = document.getElementById('hh-position-size');
     const quantityEl = document.getElementById('hh-quantity');
@@ -373,11 +468,14 @@
     const takeProfitEl = document.getElementById('hh-take-profit');
     const commissionEl = document.getElementById('hh-commission');
     const rrRatioEl = document.getElementById('hh-rr-ratio');
+    const calcMarginEl = document.getElementById('hh-calc-margin');
+    const marginRowEl = document.getElementById('hh-margin-row');
 
     if (!metrics || !margin) {
+      if (marginRowEl) marginRowEl.style.display = 'none';
       positionSizeEl.textContent = '—';
       quantityEl.textContent = '—';
-      stopLossEl.textContent = '—';
+      if (stopLossEl.textContent !== 'Set SL first') stopLossEl.textContent = '—';
       takeProfitEl.textContent = '—';
       commissionEl.textContent = '—';
       rrRatioEl.textContent = '—';
@@ -389,11 +487,19 @@
     stopLossEl.textContent = metrics.stopLoss > 0 ? `-$${formatNumber(metrics.stopLoss)}` : '—';
     takeProfitEl.textContent = metrics.takeProfit > 0 ? `+$${formatNumber(metrics.takeProfit)}` : '—';
     commissionEl.textContent = `~$${formatNumber(metrics.commission)}`;
-    
+
+    // Show calculated margin row in risk mode
+    if (inputMode === 'risk' && margin > 0 && marginRowEl && calcMarginEl) {
+      marginRowEl.style.display = 'flex';
+      calcMarginEl.textContent = `${formatNumber(margin, 2)} USDT`;
+    } else if (marginRowEl) {
+      marginRowEl.style.display = 'none';
+    }
+
     if (metrics.riskRewardRatio > 0) {
       rrRatioEl.textContent = `1:${formatNumber(metrics.riskRewardRatio, 2)}`;
-      rrRatioEl.style.color = metrics.riskRewardRatio >= 2 ? '#0ecb81' : 
-                              metrics.riskRewardRatio >= 1 ? '#f0b90b' : '#f6465d';
+      rrRatioEl.style.color = metrics.riskRewardRatio >= 2 ? '#0ecb81' :
+        metrics.riskRewardRatio >= 1 ? '#f0b90b' : '#f6465d';
     } else {
       rrRatioEl.textContent = '—';
     }
@@ -408,7 +514,26 @@
       return;
     }
 
-    const margin = parseNumber(marginInput.value);
+    const inputValue = parseNumber(marginInput.value);
+    let margin;
+
+    if (inputMode === 'risk') {
+      margin = calculateMarginFromRisk(inputValue);
+      if (!margin) {
+        log('Cannot calculate margin from risk — SL not set?');
+        return;
+      }
+      // Round to 2 decimals
+      margin = Math.floor(margin * 100) / 100;
+    } else {
+      margin = inputValue;
+    }
+
+    // Cap at available
+    if (availableMargin > 0 && margin > availableMargin) {
+      margin = availableMargin;
+    }
+
     const metrics = calculateMetrics(margin);
     if (!metrics) {
       log('No metrics calculated');
@@ -456,32 +581,57 @@
   }
 
   // Listen for sync messages (runs in parent frames)
+  // Set input value for React controlled components
+  function setReactInputValue(input, value) {
+    const strValue = String(value);
+    const nativeSetter = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype, 'value'
+    ).set;
+    nativeSetter.call(input, strValue);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    log('setReactInputValue:', value, 'on', input.placeholder || input.className);
+  }
+
   function setupSyncListener() {
     window.addEventListener('message', (event) => {
       if (event.data?.type === 'HH_HELPER_SYNC') {
         log('Received sync message:', event.data);
         const { entryPrice, stopPrice, takePrice, margin, positionType } = event.data.data;
-        
+
         // Find order form elements
         const priceInput = document.querySelector('input[placeholder="Please enter the price"]');
         const amountInput = document.querySelector('input[placeholder="Please enter the quantity"]');
-        
+
         log('Found inputs:', { priceInput: !!priceInput, amountInput: !!amountInput });
-        
+
         // Set price
         if (priceInput && entryPrice) {
-          priceInput.value = entryPrice;
-          priceInput.dispatchEvent(new Event('input', { bubbles: true }));
-          priceInput.dispatchEvent(new Event('change', { bubbles: true }));
+          setReactInputValue(priceInput, entryPrice);
           log('Set price:', entryPrice);
         }
 
-        // Set amount (margin)
+        // Set amount (margin) - retry after delay since Market mode resets it
         if (amountInput && margin) {
-          amountInput.value = margin;
-          amountInput.dispatchEvent(new Event('input', { bubbles: true }));
-          amountInput.dispatchEvent(new Event('change', { bubbles: true }));
+          setReactInputValue(amountInput, margin);
           log('Set amount:', margin);
+
+          // Retry: Market mode resets the value, so set it again after React re-renders
+          setTimeout(() => {
+            const inp = document.querySelector('input[placeholder="Please enter the quantity"]');
+            if (inp && inp.value !== String(margin)) {
+              setReactInputValue(inp, margin);
+              log('Re-set amount (retry 1):', margin);
+            }
+          }, 300);
+
+          setTimeout(() => {
+            const inp = document.querySelector('input[placeholder="Please enter the quantity"]');
+            if (inp && inp.value !== String(margin)) {
+              setReactInputValue(inp, margin);
+              log('Re-set amount (retry 2):', margin);
+            }
+          }, 800);
         }
 
         // Enable TP/SL checkbox
@@ -495,25 +645,45 @@
         setTimeout(() => {
           const tpslInputs = document.querySelectorAll('.stop_simple input[placeholder="Please enter trigger price"]');
           log('Found TP/SL inputs:', tpslInputs.length);
-          
+
           if (tpslInputs.length >= 2) {
             // First input is Take Profit
             if (takePrice) {
-              tpslInputs[0].value = takePrice;
-              tpslInputs[0].dispatchEvent(new Event('input', { bubbles: true }));
-              tpslInputs[0].dispatchEvent(new Event('change', { bubbles: true }));
+              setReactInputValue(tpslInputs[0], takePrice);
               log('Set TP:', takePrice);
             }
-            
+
             // Second input is Stop Loss
             if (stopPrice) {
-              tpslInputs[1].value = stopPrice;
-              tpslInputs[1].dispatchEvent(new Event('input', { bubbles: true }));
-              tpslInputs[1].dispatchEvent(new Event('change', { bubbles: true }));
+              setReactInputValue(tpslInputs[1], stopPrice);
               log('Set SL:', stopPrice);
             }
           }
         }, 500);
+      }
+
+      // Handle available margin request from widget
+      if (event.data?.type === 'HH_HELPER_GET_AVAILABLE') {
+        // Read available from the order form DOM
+        const availableEl = document.querySelector('.dealcard-container .use-row .number-block');
+        if (availableEl) {
+          const text = availableEl.textContent; // e.g. "5166.37 USDT"
+          const value = parseFloat(text.replace(/[^0-9.]/g, ''));
+          if (value > 0) {
+            // Broadcast back to all frames
+            const msg = { type: 'HH_HELPER_AVAILABLE_RESPONSE', available: value };
+            try {
+              // Send to all iframes (widget lives in blob: iframe)
+              document.querySelectorAll('iframe').forEach(iframe => {
+                try { iframe.contentWindow?.postMessage(msg, '*'); } catch(e) {}
+              });
+              // Also broadcast up and down
+              if (window.parent !== window) window.parent.postMessage(msg, '*');
+              if (window.top !== window) window.top.postMessage(msg, '*');
+            } catch(e) {}
+            log('Sent available margin:', value);
+          }
+        }
       }
     });
     log('Sync listener setup complete');
@@ -522,7 +692,7 @@
   // Inject widget into dialog
   function injectWidget() {
     log('injectWidget called');
-    
+
     // Try multiple selectors for dialog
     const selectors = [
       '.dialog-qyCw0PaN[data-dialog-name="Long Position"]',
@@ -533,7 +703,7 @@
       '[data-name="source-properties-editor"]',
       '.dialog-b8SxMnzX'
     ];
-    
+
     let dialog = null;
     for (const selector of selectors) {
       dialog = document.querySelector(selector);
@@ -542,7 +712,7 @@
         break;
       }
     }
-    
+
     if (!dialog) {
       log('No dialog found. All dialogs on page:', document.querySelectorAll('[class*="dialog"]'));
       log('All elements with data-dialog-name:', document.querySelectorAll('[data-dialog-name]'));
@@ -566,13 +736,13 @@
     log('Creating widget...');
     const widget = createWidget();
     document.body.appendChild(widget);
-    
+
     // Position widget next to dialog
     positionWidget(widget, dialog);
-    
+
     // Track dialog position changes
     trackDialogPosition(widget, dialog);
-    
+
     log('Widget inserted and positioned!');
 
     // Add event listeners
@@ -581,6 +751,47 @@
       marginInput.addEventListener('input', updateCalculations);
       log('Margin input listener added');
     }
+
+    // Toggle mode buttons
+    const modeMarginBtn = document.getElementById('hh-mode-margin');
+    const modeRiskBtn = document.getElementById('hh-mode-risk');
+    const inputLabel = document.getElementById('hh-input-label');
+
+    if (modeMarginBtn && modeRiskBtn) {
+      // Apply saved mode on init
+      if (inputMode === 'risk') {
+        modeRiskBtn.classList.add('active');
+        modeMarginBtn.classList.remove('active');
+        inputLabel.textContent = 'Risk Amount (USDT)';
+        marginInput.placeholder = 'Max loss at SL...';
+      }
+
+      modeMarginBtn.addEventListener('click', () => {
+        inputMode = 'margin';
+        localStorage.setItem('hh-helper-mode', 'margin');
+        modeMarginBtn.classList.add('active');
+        modeRiskBtn.classList.remove('active');
+        inputLabel.textContent = 'Margin (USDT)';
+        marginInput.placeholder = 'Enter margin...';
+        marginInput.value = '';
+        updateCalculations();
+      });
+      modeRiskBtn.addEventListener('click', () => {
+        inputMode = 'risk';
+        localStorage.setItem('hh-helper-mode', 'risk');
+        modeRiskBtn.classList.add('active');
+        modeMarginBtn.classList.remove('active');
+        inputLabel.textContent = 'Risk Amount (USDT)';
+        marginInput.placeholder = 'Max loss at SL...';
+        marginInput.value = '';
+        updateCalculations();
+      });
+    }
+
+    // Request available margin
+    requestAvailableMargin();
+    // Refresh periodically
+    setInterval(requestAvailableMargin, 5000);
 
     const syncBtn = document.getElementById('hh-sync-btn');
     if (syncBtn) {
@@ -614,7 +825,7 @@
   // Observer for dialog appearance
   function setupObserver() {
     log('Setting up MutationObserver...');
-    
+
     const observer = new MutationObserver((mutations) => {
       for (const mutation of mutations) {
         // Check for added nodes (dialog opening)
@@ -656,7 +867,7 @@
         '[data-dialog-name*="Position"]',
         '[data-name="source-properties-editor"]'
       ];
-      
+
       for (const selector of dialogSelectors) {
         const dialog = document.querySelector(selector);
         if (dialog && !document.getElementById('hh-helper-widget')) {
@@ -676,22 +887,22 @@
     log('Is iframe:', window !== window.top);
     log('Document readyState:', document.readyState);
     log('Body exists:', !!document.body);
-    
+
     if (!document.body) {
       log('No body yet, waiting...');
       setTimeout(init, 100);
       return;
     }
-    
+
     // Setup sync listener on all frames (to receive messages from blob iframe)
     setupSyncListener();
-    
+
     // Listen for leverage updates from other frames
     listenForLeverageUpdates();
-    
+
     // Watch for leverage changes in form (if form exists in this frame)
     watchLeverageChanges();
-    
+
     setupObserver();
 
     // Try to inject immediately if dialog is already open
